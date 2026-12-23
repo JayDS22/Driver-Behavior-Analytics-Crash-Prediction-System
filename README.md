@@ -40,94 +40,58 @@ hazards** survival model.
 
 ### High-level data flow
 
-```
-                ┌────────────────────────────────────────────────────────┐
-                │              DRIVER BEHAVIOR ANALYTICS                 │
-                │              & CRASH PREDICTION SYSTEM                 │
-                └────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph sources ["Data Sources"]
+        direction LR
+        S1[Traffic cameras]
+        S2[Vehicle sensors]
+        S3[Historical claims]
+        S4[Weather APIs]
+    end
 
-  Data Sources              Processing Layer                Output Layer
-  ────────────              ────────────────                ────────────
-  • Traffic cameras                                          • Per-vehicle
-  • Vehicle sensors    ┌──────────────────────┐                 risk score
-  • Historical claims  │  src/data            │              • Frame-level
-  • Weather APIs ────▶ │  preprocessing       │ ──┐             risk score
-                       └──────────────────────┘   │           • Crash
-                       ┌──────────────────────┐   │             probability
-                       │  src/models/         │   │             at 1/3/6/12
-                       │  yolo_detector       │ ──┤             months
-                       │  (YOLOv7, 64.5 mAP)  │   │           • Safety alerts
-                       └──────────────────────┘   │           • Dashboard
-                       ┌──────────────────────┐   │
-                       │  src/models/         │   │
-                       │  feature_extractor   │ ──┤
-                       │  (ResNet50 + motion) │   │
-                       └──────────────────────┘   │
-                       ┌──────────────────────┐   │
-                       │  src/models/         │   │
-                       │  ensemble_model      │ ──┤
-                       │  (RF + XGB + MLP)    │   │
-                       └──────────────────────┘   │
-                       ┌──────────────────────┐   │
-                       │  src/models/         │   │
-                       │  survival_analysis   │ ──┘
-                       │  (Cox PH, lifelines) │
-                       └──────────────────────┘
-                                  │
-                                  ▼
-                        ┌────────────────────┐
-                        │  src/api/          │
-                        │  inference_api.py  │
-                        │  FastAPI service   │
-                        └────────────────────┘
-                                  │
-                                  ▼
-        ┌─────────────────────────────────────────────────────────┐
-        │                  DEPLOYMENT TARGETS                     │
-        │                                                         │
-        │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌─────────┐  │
-        │  │ Local /  │  │ Docker / │  │  AWS     │  │ K8s +   │  │
-        │  │  CLI     │  │ Compose  │  │  Lambda  │  │  HPA    │  │
-        │  └──────────┘  └──────────┘  └──────────┘  └─────────┘  │
-        └─────────────────────────────────────────────────────────┘
+    sources --> preproc[src/data preprocessing]
+
+    preproc --> yolo["yolo_detector<br/>YOLOv7 · 64.5 mAP"]
+    preproc --> fx["feature_extractor<br/>ResNet50 + motion"]
+    preproc --> ens["ensemble_model<br/>RF + XGB + MLP"]
+    preproc --> surv["survival_analysis<br/>Cox PH + lifelines"]
+
+    yolo --> api["src/api/inference_api.py<br/>FastAPI service"]
+    fx --> api
+    ens --> api
+    surv --> api
+
+    api --> outputs["Outputs:<br/>per-vehicle + frame-level risk scores,<br/>crash probability at 1 / 3 / 6 / 12 months,<br/>safety alerts, dashboard"]
+
+    api -.deploy.-> deploy["Deployment targets:<br/>Local CLI · Docker Compose · AWS Lambda · K8s + HPA"]
 ```
 
 ### Inference pipeline per frame
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       PER-FRAME INFERENCE                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  raw frame ─▶ FramePreprocessor (letterbox + normalize)         │
-│                       │                                         │
-│         ┌─────────────┼─────────────┐                           │
-│         ▼             ▼             ▼                           │
-│   VehicleDetector  FeatureExtractor  metadata                   │
-│   (YOLOv7)         (ResNet50 +       (driver_age, mileage,…)    │
-│                     motion + edges)                             │
-│         │             │             │                           │
-│         └──────┬──────┘             │                           │
-│                ▼                    ▼                           │
-│         EnsembleRiskModel     CoxSurvivalModel                  │
-│         risk = P(crash | vis) crash_prob @ {1, 3, 6, 12} mo     │
-│                │                    │                           │
-│                └────────┬───────────┘                           │
-│                         ▼                                       │
-│             InferenceMonitor (latency / count / errors)         │
-│                         ▼                                       │
-│                  JSON response                                  │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    raw[raw frame] --> prep["FramePreprocessor<br/>letterbox + normalize"]
+    prep --> det["VehicleDetector<br/>YOLOv7"]
+    prep --> fx["FeatureExtractor<br/>ResNet50 + motion + edges"]
+    prep --> meta["metadata<br/>driver_age, mileage, ..."]
+    det --> ens["EnsembleRiskModel<br/>risk = P(crash given vis)"]
+    fx --> ens
+    meta --> cox["CoxSurvivalModel<br/>crash_prob at 1 / 3 / 6 / 12 mo"]
+    ens --> mon["InferenceMonitor<br/>latency / count / errors"]
+    cox --> mon
+    mon --> resp[JSON response]
 ```
 
 ### AWS deployment topology
 
-```
-   client ──▶ API Gateway (HTTP API) ──▶ Lambda (vehicle-safety-inference)
-                                              │
-                                              ├── S3 (model artifacts, versioned)
-                                              ├── CloudWatch (logs + custom metrics)
-                                              └── (optional) RDS / DynamoDB
+```mermaid
+flowchart LR
+    client[client] --> gw["API Gateway<br/>HTTP API"]
+    gw --> fn["Lambda<br/>vehicle-safety-inference"]
+    fn --> s3["S3<br/>model artifacts, versioned"]
+    fn --> cw["CloudWatch<br/>logs + custom metrics"]
+    fn -.optional.-> db[RDS / DynamoDB]
 ```
 
 ---
