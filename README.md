@@ -41,57 +41,57 @@ hazards** survival model.
 ### High-level data flow
 
 ```mermaid
-flowchart LR
-    classDef ingest fill:#1d2a3a,stroke:#58a6ff,stroke-width:2px,color:#e6edf3
-    classDef model fill:#1f2a23,stroke:#3fb950,stroke-width:2px,color:#e6edf3
-    classDef api fill:#2a2520,stroke:#c9a227,stroke-width:2px,color:#e6edf3
-    classDef out fill:#1a1a2e,stroke:#e94560,stroke-width:2px,color:#e6edf3
+flowchart TD
+    subgraph sources ["Data Sources"]
+        direction LR
+        S1[Traffic cameras]
+        S2[Vehicle sensors]
+        S3[Historical claims]
+        S4[Weather APIs]
+    end
 
-    S[Sources<br/>cameras · sensors · claims · weather]:::ingest
-    P[Preprocessing]:::model
-    Y[YOLOv7 Detector<br/>64.5 mAP]:::model
-    FX[Feature Extractor<br/>ResNet50 + motion]:::model
-    EN[Ensemble Model<br/>RF + XGB + MLP]:::model
-    SU[Cox PH Survival<br/>1/3/6/12-month risk]:::model
-    A[FastAPI inference]:::api
-    O[Outputs<br/>per-vehicle + frame risk<br/>alerts · dashboard]:::out
-    DEP[Deploy<br/>Local · Docker · Lambda · K8s]:::out
+    sources --> preproc[src/data preprocessing]
 
-    S --> P --> Y & FX & EN & SU --> A --> O
-    A --> DEP
+    preproc --> yolo["yolo_detector<br/>YOLOv7 · 64.5 mAP"]
+    preproc --> fx["feature_extractor<br/>ResNet50 + motion"]
+    preproc --> ens["ensemble_model<br/>RF + XGB + MLP"]
+    preproc --> surv["survival_analysis<br/>Cox PH + lifelines"]
 
-    click P href "src/data" "Preprocessing"
-    click Y href "src/models" "YOLO detector"
-    click FX href "src/models" "Feature extractor"
-    click EN href "src/models" "Ensemble model"
-    click SU href "src/models" "Survival analysis"
-    click A href "src/api" "Inference API"
+    yolo --> api["src/api/inference_api.py<br/>FastAPI service"]
+    fx --> api
+    ens --> api
+    surv --> api
+
+    api --> outputs["Outputs:<br/>per-vehicle + frame-level risk scores,<br/>crash probability at 1 / 3 / 6 / 12 months,<br/>safety alerts, dashboard"]
+
+    api -.deploy.-> deploy["Deployment targets:<br/>Local CLI · Docker Compose · AWS Lambda · K8s + HPA"]
 ```
 
 ### Inference pipeline per frame
 
 ```mermaid
 flowchart TD
-    A[Raw frame] --> B[FramePreprocessor<br/>letterbox + normalize]
-    B --> C[VehicleDetector<br/>YOLOv7]
-    B --> D[FeatureExtractor<br/>ResNet50 + motion + edges]
-    B --> E[Metadata<br/>driver_age, mileage, ...]
-    C --> F[EnsembleRiskModel<br/>risk = P crash given vis]
-    D --> F
-    E --> G[CoxSurvivalModel<br/>crash_prob at 1, 3, 6, 12 mo]
-    F --> H[InferenceMonitor<br/>latency / count / errors]
-    G --> H
-    H --> I[JSON Response]
+    raw[raw frame] --> prep["FramePreprocessor<br/>letterbox + normalize"]
+    prep --> det["VehicleDetector<br/>YOLOv7"]
+    prep --> fx["FeatureExtractor<br/>ResNet50 + motion + edges"]
+    prep --> meta["metadata<br/>driver_age, mileage, ..."]
+    det --> ens["EnsembleRiskModel<br/>risk = P(crash given vis)"]
+    fx --> ens
+    meta --> cox["CoxSurvivalModel<br/>crash_prob at 1 / 3 / 6 / 12 mo"]
+    ens --> mon["InferenceMonitor<br/>latency / count / errors"]
+    cox --> mon
+    mon --> resp[JSON response]
 ```
 
 ### AWS deployment topology
 
-```
-   client ── API Gateway (HTTP API) ── Lambda (vehicle-safety-inference)
-                                              │
-                                              ├── S3 (model artifacts, versioned)
-                                              ├── CloudWatch (logs + custom metrics)
-                                              └── (optional) RDS / DynamoDB
+```mermaid
+flowchart LR
+    client[client] --> gw["API Gateway<br/>HTTP API"]
+    gw --> fn["Lambda<br/>vehicle-safety-inference"]
+    fn --> s3["S3<br/>model artifacts, versioned"]
+    fn --> cw["CloudWatch<br/>logs + custom metrics"]
+    fn -.optional.-> db[RDS / DynamoDB]
 ```
 
 ---
